@@ -498,6 +498,20 @@ public class SkeletonHandler : ScriptableObject
     public GameObject[] bones;
     public GameObject[] spheres;
 
+    /// <summary>
+    /// Material instance owned by this handler. Created per detection by the manager,
+    /// so it is a UnityEngine.Object that will NOT be garbage collected: it must be
+    /// destroyed explicitly in Destroy().
+    /// </summary>
+    private Material skeletonMaterial = null;
+
+    /// <summary>
+    /// Reusable per-frame buffers, filled by the manager each time body data arrives.
+    /// Allocated once so UpdateAvatarControl stops producing garbage every frame.
+    /// </summary>
+    public Vector3[] worldJointsPosBuffer;
+    public Quaternion[] localJointsRotBuffer;
+
     private GameObject humanoid;
     public ZEDSkeletonAnimator zedSkeletonAnimator = null;
     public ZEDBodyTrackingManager zedBodyTrackingManager = null;
@@ -603,6 +617,10 @@ public class SkeletonHandler : ScriptableObject
         zedSkeletonAnimator.Skhandler = this;
         zedSkeletonAnimator.BodyTrackingManager = btmanager;
 
+        // Allocated once. BodyFormat has just been set, so currentKeypointsCount is valid.
+        worldJointsPosBuffer = new Vector3[currentKeypointsCount];
+        localJointsRotBuffer = new Quaternion[currentKeypointsCount];
+
         // Init list of bones that will be updated by the data retrieved from the ZED SDK
         rigBone = new Dictionary<HumanBodyBones, RigBone>();
         rigBoneTarget = new Dictionary<HumanBodyBones, Quaternion>();
@@ -630,16 +648,34 @@ public class SkeletonHandler : ScriptableObject
         }
     }
 
+    /// <summary>
+    /// Releases everything this handler owns. Note that this does NOT destroy the handler
+    /// itself: it is a ScriptableObject, so the caller must also call Object.Destroy on it,
+    /// otherwise it leaks for the lifetime of the process (ScriptableObjects even survive
+    /// scene unloads).
+    /// </summary>
     public void Destroy()
     {
-        GameObject.Destroy(humanoid);
-        GameObject.Destroy(skeleton);
-        rigBone.Clear();
-        rigBoneTarget.Clear();
-        rigBoneRotationLastFrame.Clear();
-        default_rotations.Clear();
-        Array.Clear(bones, 0, bones.Length);
-        Array.Clear(spheres, 0, spheres.Length);
+        if (humanoid != null) GameObject.Destroy(humanoid);
+        if (skeleton != null) GameObject.Destroy(skeleton);
+
+        // Created with "new Material(...)" by the manager: not garbage collected.
+        if (skeletonMaterial != null) GameObject.Destroy(skeletonMaterial);
+        skeletonMaterial = null;
+
+        rigBone?.Clear();
+        rigBoneTarget?.Clear();
+        rigBoneRotationLastFrame?.Clear();
+        default_rotations?.Clear();
+        defaultRotationsWorld?.Clear();
+
+        if (bones != null) Array.Clear(bones, 0, bones.Length);
+        if (spheres != null) Array.Clear(spheres, 0, spheres.Length);
+
+        humanoid = null;
+        skeleton = null;
+        animator = null;
+        zedSkeletonAnimator = null;
     }
 
     /// <summary>
@@ -747,6 +783,17 @@ public class SkeletonHandler : ScriptableObject
     /// </summary>
     /// <param name="person_id">Skeleton ID</param>
     /// <param name="skBaseMat">Material for the skeleton.</param>
+    /// <summary>
+    /// CreatePrimitive attaches a collider by default. These joints are display-only, so
+    /// the colliders are pure overhead: 75 of them per detected person, fed to the physics
+    /// engine every frame.
+    /// </summary>
+    private static void StripCollider(GameObject go)
+    {
+        Collider col = go.GetComponent<Collider>();
+        if (col != null) GameObject.Destroy(col);
+    }
+
     public void InitSkeleton(int person_id, Material skBaseMat)
     {
         ID = person_id;
@@ -756,23 +803,26 @@ public class SkeletonHandler : ScriptableObject
         skeleton = new GameObject { name = "Skeleton_ID_" + person_id };
         float width = 0.0125f;
 
-        Color color = colors[person_id % colors.Length];
+        // Take ownership of the material and tint it once, up front. Every primitive below
+        // then shares this single instance via sharedMaterial. Using ".material" instead
+        // would make Unity clone the material once per renderer (75 clones in BODY_38).
+        skeletonMaterial = skBaseMat;
+        if (skeletonMaterial != null)
+            skeletonMaterial.color = colors[person_id % colors.Length];
 
         for (int i = 0; i < bones.Length; i++)
         {
             GameObject cylinder = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-            //cylinder.layer = LayerMask.NameToLayer("tagInvisibleToZED");
-            cylinder.GetComponent<Renderer>().material = skBaseMat;
-            skBaseMat.color = color;
+            StripCollider(cylinder);
+            cylinder.GetComponent<Renderer>().sharedMaterial = skeletonMaterial;
             cylinder.transform.parent = skeleton.transform;
             bones[i] = cylinder;
         }
         for (int j = 0; j < spheres.Length; j++)
         {
             GameObject sphere = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-            //sphere.layer = LayerMask.NameToLayer("tagInvisibleToZED");
-            sphere.GetComponent<Renderer>().material = skBaseMat;
-            skBaseMat.color = color;
+            StripCollider(sphere);
+            sphere.GetComponent<Renderer>().sharedMaterial = skeletonMaterial;
             sphere.transform.localScale = new Vector3(width * 2, width * 2, width * 2);
             sphere.transform.parent = skeleton.transform;
             sphere.name = currentSpheresList[j].ToString();
@@ -798,7 +848,7 @@ public class SkeletonHandler : ScriptableObject
             }
             else
             {
-                spheres[j].transform.position = mirrorMode ? (currentJoints[currentSpheresList[j]] + offsetSDK).mirror_x() : currentJoints[currentSpheresList[j]] + offsetSDK;
+                spheres[j].transform.position = mirrorMode ? (currentJoints[currentSpheresList[j]] + offsetSDK).mirror_x() : currentJoints[currentSpheresList[j]].mirror_x() + offsetSDK;
                 spheres[j].SetActive(true);
             }
         }
