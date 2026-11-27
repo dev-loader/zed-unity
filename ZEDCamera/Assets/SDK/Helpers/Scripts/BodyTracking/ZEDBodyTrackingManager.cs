@@ -177,6 +177,10 @@ public class ZEDBodyTrackingManager : MonoBehaviour
             zedManager.OnBodyTracking += UpdateSkeletonData;
 		}
         bodyFormat = zedManager.bodyFormat;
+
+        DisplaySDKSkeleton = displaySDKSkeleton;
+        OffsetSDKSkeleton = offsetSDKSkeleton;
+        ApplyHeighOffsetToSDKSkeleton = applyHeighOffsetToSDKSkeleton;
     }
 
     private void OnZEDReady()
@@ -266,10 +270,6 @@ public class ZEDBodyTrackingManager : MonoBehaviour
 
 	public void Update()
     {
-        DisplaySDKSkeleton = displaySDKSkeleton;
-        OffsetSDKSkeleton = offsetSDKSkeleton;  
-        ApplyHeighOffsetToSDKSkeleton = applyHeighOffsetToSDKSkeleton;
-
 #if ENABLE_LEGACY_INPUT_MANAGER
         if (Input.GetKeyDown(KeyCode.Space))
         {
